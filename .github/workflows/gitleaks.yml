@@ -1,0 +1,48 @@
+# Controllo dei segreti con gitleaks (TOPFLY, cybersecurity#44).
+# Controlla solo i commit nuovi di ogni push o pull request: i segreti già presenti
+# nella storia si gestiscono con la rotazione (cybersecurity#50).
+# Se il controllo fallisce: non forzare il merge. Togli il segreto dal commit,
+# ruotalo e mettilo in Secrets Manager, GitHub Secrets o Bitwarden.
+name: gitleaks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Intervallo di commit da controllare
+        id: range
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            echo "opts=$PR_BASE..$PR_HEAD" >> "$GITHUB_OUTPUT"
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            echo "opts=$BEFORE..$SHA" >> "$GITHUB_OUTPUT"
+          else
+            echo "opts=-1 $SHA" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: gitleaks
+        env:
+          LOG_OPTS: ${{ steps.range.outputs.opts }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/repo" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo --log-opts="$LOG_OPTS" --redact --no-banner --verbose --exit-code 1
